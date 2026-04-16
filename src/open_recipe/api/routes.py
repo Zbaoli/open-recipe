@@ -26,8 +26,12 @@ async def chat(request: ChatRequest) -> StreamingResponse:
     logger.info(f"收到对话请求: '{request.message[:50]}...'")
 
     async def event_stream():
-        async for token in chat_stream(request.message, request.history):
-            yield f"data: {json.dumps({'token': token}, ensure_ascii=False)}\n\n"
+        async for chunk in chat_stream(request.message, request.history):
+            # 工具事件是已序列化的 JSON 字符串，包含 __tool_start__ 或 __tool_result__
+            if chunk.startswith('{"__tool_'):
+                yield f"data: {chunk}\n\n"
+            else:
+                yield f"data: {json.dumps({'token': chunk}, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(

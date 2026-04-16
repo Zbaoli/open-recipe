@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, nextTick, watch } from 'vue'
-import type { ChatMessage } from '../types'
+import type { ChatMessage, ToolCall } from '../types'
 
 const props = defineProps<{
   messages: ChatMessage[]
@@ -28,9 +28,24 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
+function toggleTool(tc: ToolCall) {
+  tc.expanded = !tc.expanded
+}
+
+function formatArgs(args: Record<string, unknown>): string {
+  return Object.entries(args)
+    .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
+    .join(', ')
+}
+
 // 自动滚动到底部
 watch(
-  () => props.messages.length > 0 ? props.messages[props.messages.length - 1].content : '',
+  () => {
+    if (props.messages.length === 0) return ''
+    const last = props.messages[props.messages.length - 1]
+    const tcLen = last.toolCalls?.length ?? 0
+    return `${last.content}_${tcLen}`
+  },
   () => {
     nextTick(() => {
       if (chatContainer.value) {
@@ -69,11 +84,27 @@ watch(
       >
         <div class="message-content">
           <span class="role-tag">{{ msg.role === 'user' ? '你' : 'AI' }}</span>
-          <div class="text" v-text="msg.content" />
+
+          <!-- 工具调用卡片 -->
+          <div v-if="msg.toolCalls?.length" class="tool-calls">
+            <div v-for="(tc, j) in msg.toolCalls" :key="j" class="tool-card">
+              <div class="tool-header" @click="toggleTool(tc)">
+                <span class="tool-icon">{{ tc.result ? '🔧' : '⏳' }}</span>
+                <span class="tool-name">{{ tc.name }}</span>
+                <span class="tool-args">{{ formatArgs(tc.arguments) }}</span>
+                <span class="tool-toggle" v-if="tc.result">{{ tc.expanded ? '▾' : '▸' }}</span>
+              </div>
+              <div v-if="tc.expanded && tc.result" class="tool-result">
+                <pre>{{ tc.result }}</pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="text" v-if="msg.content" v-text="msg.content" />
         </div>
       </div>
 
-      <div v-if="isLoading && messages[messages.length - 1]?.content === ''" class="loading">
+      <div v-if="isLoading && messages[messages.length - 1]?.content === '' && !messages[messages.length - 1]?.toolCalls?.length" class="loading">
         正在思考...
       </div>
     </div>
@@ -183,6 +214,76 @@ watch(
 .text {
   white-space: pre-wrap;
   line-height: 1.6;
+}
+
+/* 工具调用卡片样式 */
+.tool-calls {
+  margin: 8px 0;
+}
+
+.tool-card {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  margin-bottom: 6px;
+  overflow: hidden;
+  background: white;
+}
+
+.tool-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 0.85rem;
+  user-select: none;
+}
+
+.tool-header:hover {
+  background: #f3f4f6;
+}
+
+.tool-icon {
+  flex-shrink: 0;
+}
+
+.tool-name {
+  font-weight: 600;
+  color: #4b5563;
+  flex-shrink: 0;
+}
+
+.tool-args {
+  color: #9ca3af;
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.tool-toggle {
+  flex-shrink: 0;
+  color: #9ca3af;
+  font-size: 0.75rem;
+}
+
+.tool-result {
+  border-top: 1px solid #e5e7eb;
+  padding: 8px 12px;
+  background: #f9fafb;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.tool-result pre {
+  margin: 0;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #374151;
+  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
 }
 
 .loading {

@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { ChatMessage } from '../types'
+import type { ChatMessage, ToolCall } from '../types'
 
 export function useChat() {
   const messages = ref<ChatMessage[]>([])
@@ -11,9 +11,9 @@ export function useChat() {
     messages.value.push({ role: 'user', content: text })
     isLoading.value = true
 
-    // 预先添加空的 assistant 消息用于流式填充
-    const assistantMsg: ChatMessage = { role: 'assistant', content: '' }
-    messages.value.push(assistantMsg)
+    // 预先添加空的 assistant 消息，然后通过响应式代理引用进行流式填充
+    const msgIndex = messages.value.length
+    messages.value.push({ role: 'assistant', content: '', toolCalls: [] })
 
     try {
       const response = await fetch('/api/chat', {
@@ -29,29 +29,44 @@ export function useChat() {
       })
 
       if (!response.ok || !response.body) {
-        assistantMsg.content = '请求失败，请重试'
+        messages.value[msgIndex].content = '请求失败，请重试'
         return
       }
 
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
+      let buffer = ''
 
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
 
-        const text = decoder.decode(value, { stream: true })
-        const lines = text.split('\n')
+        buffer += decoder.decode(value, { stream: true })
+        const parts = buffer.split('\n')
+        // 最后一段可能是不完整的行，保留到下次处理
+        buffer = parts.pop()!
 
-        for (const line of lines) {
+        for (const line of parts) {
           if (!line.startsWith('data: ')) continue
           const data = line.slice(6).trim()
           if (data === '[DONE]') break
 
           try {
             const parsed = JSON.parse(data)
-            if (parsed.token) {
-              assistantMsg.content += parsed.token
+            const msg = messages.value[msgIndex]
+            if (parsed.__tool_start__) {
+              msg.toolCalls!.push({
+                name: parsed.name,
+                arguments: parsed.arguments,
+                expanded: false,
+              })
+            } else if (parsed.__tool_result__) {
+              const tc = [...msg.toolCalls!].reverse().find(t => t.name === parsed.name && !t.result)
+              if (tc) {
+                tc.result = parsed.content
+              }
+            } else if (parsed.token) {
+              msg.content += parsed.token
             }
           } catch {
             // 忽略解析错误
@@ -59,7 +74,7 @@ export function useChat() {
         }
       }
     } catch (error) {
-      assistantMsg.content = '网络错误，请检查后端服务是否运行'
+      messages.value[msgIndex].content = '网络错误，请检查后端服务是否运行'
     } finally {
       isLoading.value = false
     }

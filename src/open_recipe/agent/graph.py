@@ -48,11 +48,15 @@ def _build_llm_kwargs(messages: list[dict]) -> dict:
     return kwargs
 
 
-async def _collect_response(response) -> tuple[list[str], list[dict]]:
-    """从流式响应中收集文本 chunks 和 tool_calls。"""
-    chunks: list[str] = []
+async def _stream_response(response) -> AsyncGenerator[str | dict, None]:
+    """流式处理 LLM 响应，逐个 yield 文本 token 或最终返回 tool_calls 列表。
+
+    yield str        → 文本 token，可直接推送给前端
+    yield {"__tool_calls__": [...]} → 本轮是 tool call，需要执行工具
+    """
     tool_calls: list[dict] = []
     current_tc: dict | None = None
+    has_tool_calls = False
 
     async for chunk in response:
         delta = chunk.choices[0].delta if chunk.choices else None
@@ -60,9 +64,10 @@ async def _collect_response(response) -> tuple[list[str], list[dict]]:
             continue
 
         if delta.content:
-            chunks.append(delta.content)
+            yield delta.content
 
         if delta.tool_calls:
+            has_tool_calls = True
             for tc in delta.tool_calls:
                 if tc.id:
                     if current_tc:
@@ -77,7 +82,8 @@ async def _collect_response(response) -> tuple[list[str], list[dict]]:
     if current_tc:
         tool_calls.append(current_tc)
 
-    return chunks, tool_calls
+    if has_tool_calls:
+        yield {"__tool_calls__": tool_calls}
 
 
 # ── Tool 执行 ─────────────────────────────────────────────────────────
@@ -134,14 +140,37 @@ async def chat_stream(
             yield f"抱歉，AI 服务暂时不可用，请稍后重试。(错误: {type(e).__name__})"
             return
 
-        chunks, tool_calls = await _collect_response(response)
+        tool_calls: list[dict] = []
+        async for item in _stream_response(response):
+            if isinstance(item, dict):
+                # 收到 tool_calls，本轮需要执行工具
+                tool_calls = item["__tool_calls__"]
+            else:
+                # 文本 token，实时推送
+                yield item
 
         if not tool_calls:
-            for token in chunks:
-                yield token
+            # 没有工具调用，纯文本回复已流式输出完毕
             return
 
+        # 通知前端工具调用开始
+        for tc in tool_calls:
+            try:
+                args = json.loads(tc["arguments"])
+            except json.JSONDecodeError:
+                args = {}
+            yield json.dumps({"__tool_start__": True, "name": tc["name"], "arguments": args}, ensure_ascii=False)
+
         _execute_tools(messages, tool_calls)
+
+        # 通知前端工具调用结果
+        for tc in tool_calls:
+            tool_msg = next(
+                (m for m in reversed(messages) if m.get("role") == "tool" and m.get("tool_call_id") == tc["id"]),
+                None,
+            )
+            if tool_msg:
+                yield json.dumps({"__tool_result__": True, "name": tc["name"], "content": tool_msg["content"]}, ensure_ascii=False)
 
     logger.warning("Agent 达到最大迭代次数")
     yield "\n(已达到最大工具调用次数)"
